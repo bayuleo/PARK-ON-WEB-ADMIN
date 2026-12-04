@@ -1,0 +1,24 @@
+# Web admin Park-On di dev server kantor (WSL Ubuntu, laptop IDS_SI).
+# Dijalankan lewat scripts/dev-server-up.sh, jangan langsung.
+#
+# - network_mode host: sama dengan api backend, jadi PARKON_API_URL cukup 127.0.0.1:8080.
+# - Port 8090: rentang 8000-8099 sudah dibuka di firewall Hyper-V untuk jaringan kantor.
+services:
+  web-admin:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        PARKON_WEB_VERSION: ${PARKON_WEB_VERSION:-dev}
+    image: parkon-web-admin:dev
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      PORT: ${PARKON_WEB_PORT:-8090}
+      HOSTNAME: 0.0.0.0
+      PARKON_API_URL: ${PARKON_API_URL:-http://127.0.0.1:8080}
+      NODE_OPTIONS: --max-old-space-size=384
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
