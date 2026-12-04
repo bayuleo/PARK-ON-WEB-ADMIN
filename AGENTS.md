@@ -39,7 +39,8 @@ Bahasa dokumentasi, komentar kode, dan teks UI: Indonesia. Nama identifier kode:
 - Lokasi tanpa lat/lng → presensi jukir ditolak (`location_no_coordinates`); tampilkan peringatan jelas.
 - `PUT` lokasi mengganti seluruh isi: kirim semua field.
 - Kode (lokasi, grup area, tarif): `^[A-Z0-9][A-Z0-9_-]{1,39}$`, huruf besar.
-- Tarif: perubahan = versi baru, tidak boleh mundur ke masa lalu, versi lama read-only.
+- Tarif: perubahan = versi baru, tidak boleh mundur ke masa lalu, versi lama read-only. Field yang tidak dipakai skema harus dikirim kosong (lihat `fromForm` di `TariffForm.tsx`).
+- Biaya resmi hanya dari backend (`POST /v1/admin/tariffs/quote`). `src/lib/tariff-preview.ts` adalah salinan `tariff.Calculate` khusus untuk contoh biaya di form; test-nya menyalin kasus `calc_test.go`. Jika calc.go berubah, ubah keduanya.
 - Kode enrollment perangkat hanya muncul sekali (24 jam): tampilkan jelas dan bisa disalin/dicetak.
 
 ## Struktur

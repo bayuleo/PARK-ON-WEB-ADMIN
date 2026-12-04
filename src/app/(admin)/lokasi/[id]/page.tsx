@@ -1,10 +1,12 @@
 "use client";
 
-import { Alert, App, Button, Result, Skeleton, Tag } from "antd";
+import { Alert, App, Button, Result, Skeleton, Tabs, Tag } from "antd";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { use } from "react";
 import { ApiError } from "@/api/client";
 import { LocationForm } from "@/components/LocationForm";
+import { LocationTariffs } from "@/components/LocationTariffs";
 import { PageHeader } from "@/components/PageHeader";
 import { STATUS_META } from "@/lib/location";
 import { useLocation, useUpdateLocation } from "@/lib/queries";
@@ -16,6 +18,9 @@ export default function LocationDetailPage({ params }: { params: Promise<{ id: s
   const loc = useLocation(id);
   const update = useUpdateLocation(id);
   const canWrite = useCan("masterWrite");
+  const router = useRouter();
+  const pathname = usePathname();
+  const tab = useSearchParams().get("tab") === "tarif" ? "tarif" : "data";
 
   if (loc.isPending) return <Skeleton active paragraph={{ rows: 10 }} />;
   if (loc.isError) {
@@ -47,24 +52,39 @@ export default function LocationDetailPage({ params }: { params: Promise<{ id: s
         subtitle={<span className="mono">{l.code}</span>}
         crumbs={[{ title: "Lokasi", href: "/lokasi" }, { title: l.code }]}
       />
-      {!canWrite && (
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="Mode baca. Hanya Admin Tenant yang bisa mengubah lokasi."
-        />
-      )}
-      <LocationForm
-        // key: form diisi ulang dari data server setelah simpan.
-        key={JSON.stringify(l)}
-        initial={l}
-        submitLabel="Simpan perubahan"
-        submitting={update.isPending}
-        onSubmit={async (body) => {
-          await update.mutateAsync(body);
-          message.success("Perubahan disimpan");
-        }}
+      <Tabs
+        activeKey={tab}
+        onChange={(k) => router.replace(k === "tarif" ? `${pathname}?tab=tarif` : pathname, { scroll: false })}
+        items={[
+          {
+            key: "data",
+            label: "Data lokasi",
+            children: (
+              <>
+                {!canWrite && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 16 }}
+                    message="Mode baca. Hanya Admin Tenant yang bisa mengubah lokasi."
+                  />
+                )}
+                <LocationForm
+                  // key: form diisi ulang dari data server setelah simpan.
+                  key={JSON.stringify(l)}
+                  initial={l}
+                  submitLabel="Simpan perubahan"
+                  submitting={update.isPending}
+                  onSubmit={async (body) => {
+                    await update.mutateAsync(body);
+                    message.success("Perubahan disimpan");
+                  }}
+                />
+              </>
+            ),
+          },
+          { key: "tarif", label: "Tarif", children: <LocationTariffs locationId={id} /> },
+        ]}
       />
     </>
   );

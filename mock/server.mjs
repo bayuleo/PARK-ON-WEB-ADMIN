@@ -1,6 +1,7 @@
 // Mock backend Park-On untuk mengembangkan web admin di luar jaringan kantor.
 // Meniru perilaku backend asli (PARK-ON-BACKEND) untuk endpoint yang dipakai FE:
-// login + lockout + tenant_required, refresh token sekali pakai, peran, grup area, lokasi.
+// login + lockout + tenant_required, refresh token sekali pakai, peran, grup area, lokasi,
+// tarif berversi, penetapan tarif lokasi, dan simulasi biaya.
 // Data di memori, hilang saat proses berhenti. BUKAN pengganti uji ke dev server.
 //
 //   npm run mock                         # port 8081
@@ -41,7 +42,9 @@ const access = new Map(); // token -> {sub, tid, roles, exp}
 const refresh = new Map(); // token -> {sub, tid, roles, exp}
 
 // Data per tenant.
-const db = Object.fromEntries(Object.values(tenants).map((t) => [t.id, { groups: [], locations: [] }]));
+const db = Object.fromEntries(
+  Object.values(tenants).map((t) => [t.id, { groups: [], locations: [], plans: [], assignments: [] }]),
+);
 {
   const d = db[tenants["kab-malang"].id];
   const g = { id: randomUUID(), code: "KEPANJEN", name: "Wilayah Kepanjen" };
@@ -51,6 +54,21 @@ const db = Object.fromEntries(Object.values(tenants).map((t) => [t.id, { groups:
     loc({ code: "LOC-PASAR", name: "Pasar Kepanjen", kind: "kantong", area_group_id: g.id, capacity_2w: 200, capacity_4w: 40 }),
     loc({ code: "LOC-RSUD", name: "RSUD Kanjuruhan", kind: "gedung", capacity_2w: 300, capacity_4w: 80, status: "maintenance", lat: -8.12487, lng: 112.56872, geofence_m: 150 }),
   );
+}
+{
+  // Angka contoh, bukan tarif resmi.
+  const d = db[tenants["kab-malang"].id];
+  const past = new Date(Date.now() - 30 * 86400_000).toISOString();
+  d.plans.push(
+    plan({ code: "MOTOR-TJU", name: "Motor tepi jalan umum", vehicle_type: "motor", scheme: "flat", charge_moment: "tap_in", base_amount: 2000, grace_minutes: 5, valid_from: past }),
+    plan({ code: "MOBIL-KANTONG", name: "Mobil kantong parkir", vehicle_type: "mobil", scheme: "progressive", charge_moment: "tap_out", base_amount: 5000, next_hour_amount: 2000, max_daily_amount: 25000, grace_minutes: 5, valid_from: past }),
+    plan({ code: "DENDA-MOTOR", name: "Denda karcis hilang motor", vehicle_type: "motor", scheme: "lost_ticket", charge_moment: "tap_out", base_amount: 20000, valid_from: past }),
+  );
+  const alun = d.locations[0].id;
+  d.assignments.push({ location_id: alun, vehicle_type: "motor", plan_code: "MOTOR-TJU", valid_from: past });
+}
+function plan(p) {
+  return { id: randomUUID(), version: 1, next_hour_amount: null, max_daily_amount: null, grace_minutes: 0, period_minutes: null, max_uses: null, valid_to: null, ...p };
 }
 function loc(l) {
   return { id: randomUUID(), area_group_id: null, capacity_2w: 0, capacity_4w: 0, status: "active", lat: null, lng: null, geofence_m: 100, ...l };
@@ -143,6 +161,102 @@ function normalizeLocation(l, d, selfId) {
   return out;
 }
 
+const allowedMoments = {
+  flat: ["tap_in", "tap_out"],
+  period: ["tap_in", "tap_out"],
+  progressive: ["tap_out"],
+  lost_ticket: ["tap_out"],
+  ticket_qr: ["issue"],
+};
+
+function normalizePlan(b) {
+  const x = {
+    code: String(b.code ?? "").trim().toUpperCase(),
+    name: String(b.name ?? "").trim(),
+    vehicle_type: b.vehicle_type,
+    scheme: b.scheme,
+    charge_moment: b.charge_moment || allowedMoments[b.scheme]?.[0],
+    base_amount: b.base_amount ?? 0,
+    next_hour_amount: b.next_hour_amount ?? null,
+    max_daily_amount: b.max_daily_amount ?? null,
+    grace_minutes: b.grace_minutes ?? 0,
+    period_minutes: b.period_minutes ?? null,
+    max_uses: b.max_uses ?? null,
+    valid_from: b.valid_from ?? new Date().toISOString(),
+  };
+  const u = (code, msg) => err(422, code, msg);
+  if (!codeRe.test(x.code)) throw u("invalid_code", "kode 2-40 karakter: huruf besar, angka, _ atau -, mis. MOTOR-TJU");
+  if (!x.name) throw u("invalid_name", "nama tarif wajib diisi");
+  if (!["motor", "mobil", "truk_bus"].includes(x.vehicle_type)) throw u("invalid_vehicle_type", "vehicle_type harus motor, mobil, atau truk_bus");
+  if (!allowedMoments[x.scheme]) throw u("invalid_scheme", "scheme harus flat, progressive, period, ticket_qr, atau lost_ticket");
+  if (!allowedMoments[x.scheme].includes(x.charge_moment)) throw u("invalid_charge_moment", "charge_moment tidak cocok dengan skema");
+  if (x.base_amount < 0) throw u("invalid_amount", "base_amount tidak boleh negatif");
+  if (x.grace_minutes < 0 || x.grace_minutes > 120) throw u("invalid_grace", "grace_minutes 0-120");
+  if (Date.parse(x.valid_from) < Date.now() - 60_000)
+    throw u("backdated", "valid_from tidak boleh di masa lalu; tarif lama tetap tercatat pada sesi yang sudah terjadi");
+  const prog = x.scheme === "progressive";
+  if (prog && (x.next_hour_amount == null || x.next_hour_amount < 0)) throw u("invalid_amount", "tarif progresif wajib next_hour_amount >= 0");
+  if (prog && x.max_daily_amount != null && x.max_daily_amount < x.base_amount)
+    throw u("invalid_amount", "max_daily_amount tidak boleh lebih kecil dari base_amount");
+  if (!prog && (x.next_hour_amount != null || x.max_daily_amount != null))
+    throw u("invalid_amount", "next_hour_amount dan max_daily_amount hanya untuk tarif progresif");
+  const needsPeriod = x.scheme === "period" || x.scheme === "ticket_qr";
+  if (needsPeriod && (x.period_minutes == null || x.period_minutes < 1 || x.period_minutes > 10080))
+    throw u("invalid_period", "period_minutes wajib 1-10080 (maks 7 hari) untuk periode dan karcis QR");
+  if (!needsPeriod && x.period_minutes != null) throw u("invalid_period", "period_minutes hanya untuk periode dan karcis QR");
+  if (x.max_uses != null && (x.scheme !== "ticket_qr" || x.max_uses < 1)) throw u("invalid_max_uses", "max_uses hanya untuk karcis QR, minimal 1");
+  return x;
+}
+
+function resolvePlan(d, locationId, vehicleType, at) {
+  const a = d.assignments
+    .filter((x) => x.location_id === locationId && x.vehicle_type === vehicleType && Date.parse(x.valid_from) <= at)
+    .sort((x, y) => Date.parse(y.valid_from) - Date.parse(x.valid_from))[0];
+  const notConf = err(422, "tariff_not_configured", "belum ada tarif untuk lokasi dan jenis kendaraan ini");
+  if (!a) throw notConf;
+  const pl = d.plans
+    .filter((x) => x.code === a.plan_code && Date.parse(x.valid_from) <= at && (!x.valid_to || Date.parse(x.valid_to) > at))
+    .sort((x, y) => y.version - x.version)[0];
+  if (!pl) throw notConf;
+  return pl;
+}
+
+function calculate(r, start, end) {
+  const ms = end - start;
+  const q = { amount: 0, scheme: r.scheme, duration_minutes: Math.floor(ms / 60000), grace_applied: false };
+  if (r.scheme !== "lost_ticket" && r.grace_minutes > 0 && ms <= r.grace_minutes * 60000) {
+    q.grace_applied = true;
+    return q;
+  }
+  if (r.scheme !== "progressive") {
+    q.amount = r.base_amount;
+    return q;
+  }
+  const H = 3600_000, D = 24 * H;
+  const block = (h) => {
+    const fee = r.base_amount + (h - 1) * r.next_hour_amount;
+    return r.max_daily_amount != null && fee > r.max_daily_amount ? [r.max_daily_amount, true] : [fee, false];
+  };
+  q.full_days = Math.floor(ms / D);
+  q.billable_hours = 0;
+  q.capped = false;
+  const rem = ms - q.full_days * D;
+  if (q.full_days > 0) {
+    const [f, c] = block(24);
+    q.amount += q.full_days * f;
+    q.capped ||= c;
+    q.billable_hours += 24 * q.full_days;
+  }
+  if (rem > 0 || q.full_days === 0) {
+    const h = Math.max(Math.ceil(rem / H), 1);
+    const [f, c] = block(h);
+    q.amount += f;
+    q.capped ||= c;
+    q.billable_hours += h;
+  }
+  return q;
+}
+
 // --- route ---------------------------------------------------------------
 
 async function route(req, res) {
@@ -233,6 +347,86 @@ async function route(req, res) {
       const l = { id: randomUUID(), ...normalizeLocation(await readJSON(req), d) };
       d.locations.push(l);
       return send(res, 201, l);
+    }
+  }
+
+  // --- tarif (meniru internal/tariff) ---
+  if (p === "/v1/admin/tariffs" && m === "GET") {
+    requireRole(c, ADMIN);
+    const latest = new Map();
+    for (const x of d.plans) if (!latest.has(x.code) || latest.get(x.code).version < x.version) latest.set(x.code, x);
+    return send(res, 200, { items: [...latest.values()].sort((a, b) => a.code.localeCompare(b.code)) });
+  }
+  if (p === "/v1/admin/tariffs" && m === "POST") {
+    requireRole(c, ["tenant_admin"]);
+    const inp = normalizePlan(await readJSON(req));
+    if (d.plans.some((x) => x.code === inp.code)) throw err(409, "code_taken", `kode tarif "${inp.code}" sudah ada; untuk mengubah, buat versi baru`);
+    const pl = plan({ ...inp, version: 1 });
+    d.plans.push(pl);
+    return send(res, 201, pl);
+  }
+  const vm = p.match(/^\/v1\/admin\/tariffs\/([^/]+)\/versions$/);
+  if (vm) {
+    const code = decodeURIComponent(vm[1]).toUpperCase();
+    const versions = d.plans.filter((x) => x.code === code).sort((a, b) => b.version - a.version);
+    if (m === "GET") {
+      requireRole(c, ADMIN);
+      if (!versions.length) throw err(404, "tariff_not_found", `tarif "${code}" tidak ditemukan`);
+      return send(res, 200, { items: versions });
+    }
+    if (m === "POST") {
+      requireRole(c, ["tenant_admin"]);
+      const inp = normalizePlan({ ...(await readJSON(req)), code });
+      const latest = versions[0];
+      if (!latest) throw err(404, "tariff_not_found", `tarif "${code}" tidak ditemukan`);
+      if (inp.vehicle_type !== latest.vehicle_type)
+        throw err(422, "vehicle_type_changed", `versi baru harus jenis kendaraan yang sama (${latest.vehicle_type}); untuk jenis lain buat kode tarif baru`);
+      if (!(Date.parse(inp.valid_from) > Date.parse(latest.valid_from)))
+        throw err(422, "invalid_valid_from", `valid_from versi baru harus setelah versi ${latest.version} (${latest.valid_from})`);
+      if (!latest.valid_to || Date.parse(latest.valid_to) > Date.parse(inp.valid_from)) latest.valid_to = inp.valid_from;
+      const pl = plan({ ...inp, version: latest.version + 1 });
+      d.plans.push(pl);
+      return send(res, 201, pl);
+    }
+  }
+  if (p === "/v1/admin/tariffs/quote" && m === "POST") {
+    requireRole(c, ADMIN);
+    const b = await readJSON(req);
+    const loc = d.locations.find((x) => x.id === b.location_id);
+    if (!loc) throw err(404, "location_not_found", "lokasi tidak ditemukan");
+    if (!b.entered_at || !b.exited_at) throw err(400, "invalid_time", "entered_at dan exited_at wajib diisi");
+    if (Date.parse(b.exited_at) < Date.parse(b.entered_at)) throw err(400, "invalid_time", "exited_at sebelum entered_at");
+    const pl = resolvePlan(d, loc.id, b.vehicle_type, Date.parse(b.entered_at));
+    return send(res, 200, { plan: pl, quote: calculate(pl, Date.parse(b.entered_at), Date.parse(b.exited_at)) });
+  }
+  const am = p.match(/^\/v1\/admin\/locations\/([^/]+)\/tariffs$/);
+  if (am) {
+    const loc = d.locations.find((x) => x.id === am[1]);
+    if (m === "GET") {
+      requireRole(c, ADMIN);
+      if (!loc) throw err(404, "location_not_found", "lokasi tidak ditemukan");
+      const items = d.assignments
+        .filter((a) => a.location_id === loc.id)
+        .sort((a, b) => Date.parse(b.valid_from) - Date.parse(a.valid_from) || a.vehicle_type.localeCompare(b.vehicle_type));
+      return send(res, 200, { items });
+    }
+    if (m === "POST") {
+      requireRole(c, ["tenant_admin"]);
+      const b = await readJSON(req);
+      if (!loc) throw err(404, "location_not_found", "lokasi tidak ditemukan");
+      const code = String(b.plan_code ?? "").trim().toUpperCase();
+      const from = b.valid_from ?? new Date().toISOString();
+      if (!["motor", "mobil", "truk_bus"].includes(b.vehicle_type)) throw err(422, "invalid_vehicle_type", "vehicle_type harus motor, mobil, atau truk_bus");
+      if (Date.parse(from) < Date.now() - 60_000) throw err(422, "backdated", "valid_from tidak boleh di masa lalu");
+      const latest = d.plans.filter((x) => x.code === code).sort((a, b) => b.version - a.version)[0];
+      if (!latest) throw err(422, "tariff_not_found", `tarif "${code}" tidak ditemukan`);
+      if (latest.vehicle_type !== b.vehicle_type) throw err(422, "vehicle_type_mismatch", `tarif "${code}" untuk ${latest.vehicle_type}, bukan ${b.vehicle_type}`);
+      if (latest.scheme === "lost_ticket") throw err(422, "invalid_scheme", "denda tiket hilang tidak ditugaskan sebagai tarif lokasi");
+      if (d.assignments.some((a) => a.location_id === loc.id && a.vehicle_type === b.vehicle_type && a.valid_from === from))
+        throw err(409, "assignment_exists", "sudah ada penugasan dengan waktu mulai yang sama");
+      const a = { location_id: loc.id, vehicle_type: b.vehicle_type, plan_code: code, valid_from: from };
+      d.assignments.push(a);
+      return send(res, 201, a);
     }
   }
 

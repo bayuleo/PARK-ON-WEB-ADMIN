@@ -20,6 +20,7 @@ import {
 } from "antd";
 import { useState } from "react";
 import { ApiError } from "@/api/client";
+import { optionalMark } from "@/components/formMark";
 import type { LatLng } from "@/lib/coords";
 import { CODE_PATTERN, KIND_LABEL, KIND_SHORT, STATUS_META } from "@/lib/location";
 import { useAreaGroups, type Location } from "@/lib/queries";
@@ -126,7 +127,7 @@ export function LocationForm({
       initialValues={toForm(initial)}
       onFinish={finish}
       onValuesChange={() => setDirty(true)}
-      requiredMark="optional"
+      requiredMark={optionalMark}
       disabled={!canWrite || submitting}
       scrollToFirstError
     >
@@ -201,7 +202,7 @@ export function LocationForm({
               </Col>
             </Row>
 
-            <Form.Item name="status" label="Status">
+            <Form.Item name="status" label="Status" rules={[{ required: true }]}>
               <Select
                 options={(Object.keys(STATUS_META) as Location["status"][]).map((s) => ({
                   value: s,
