@@ -1088,12 +1088,25 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description OK */
+                /** @description Presensi yang clock-in pada tanggal itu, urut waktu clock-in */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            items?: components["schemas"]["AttendanceRow"][];
+                        };
+                    };
+                };
+                /** @description Format tanggal salah (`invalid_date`) */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
             };
         };
@@ -1623,6 +1636,28 @@ export interface components {
             valid_from: string;
             /** Format: date */
             valid_to?: string | null;
+        };
+        AttendanceRow: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            employee_id?: string;
+            employee_name?: string;
+            /** Format: uuid */
+            location_id?: string;
+            /** Format: date-time */
+            clock_in_at?: string;
+            /**
+             * Format: date-time
+             * @description Kosong = masih bertugas
+             */
+            clock_out_at?: string | null;
+            /** @description Jarak ke titik lokasi saat clock-in (meter) */
+            distance_m?: number | null;
+            /** @description Clock-in di dalam radius lokasi (false hanya jika kebijakan tenant mengizinkan clock-in di luar radius) */
+            within_radius?: boolean;
+            /** @description Ditutup otomatis oleh sistem karena lupa clock-out */
+            auto_closed?: boolean;
         };
         TariffPlanInput: {
             /**

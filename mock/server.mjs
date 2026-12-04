@@ -1,7 +1,7 @@
 // Mock backend Park-On untuk mengembangkan web admin di luar jaringan kantor.
 // Meniru perilaku backend asli (PARK-ON-BACKEND) untuk endpoint yang dipakai FE:
 // login + lockout + tenant_required, refresh token sekali pakai, peran, grup area, lokasi,
-// tarif berversi, penetapan tarif lokasi, dan simulasi biaya.
+// tarif berversi, penetapan tarif lokasi, simulasi biaya, pegawai, penempatan, presensi, perangkat.
 // Data di memori, hilang saat proses berhenti. BUKAN pengganti uji ke dev server.
 //
 //   npm run mock                         # port 8081
@@ -43,7 +43,10 @@ const refresh = new Map(); // token -> {sub, tid, roles, exp}
 
 // Data per tenant.
 const db = Object.fromEntries(
-  Object.values(tenants).map((t) => [t.id, { groups: [], locations: [], plans: [], assignments: [] }]),
+  Object.values(tenants).map((t) => [
+    t.id,
+    { groups: [], locations: [], plans: [], assignments: [], employees: [], placements: [], attendance: [], devices: [] },
+  ]),
 );
 {
   const d = db[tenants["kab-malang"].id];
@@ -66,6 +69,41 @@ const db = Object.fromEntries(
   );
   const alun = d.locations[0].id;
   d.assignments.push({ location_id: alun, vehicle_type: "motor", plan_code: "MOTOR-TJU", valid_from: past });
+}
+{
+  // Pegawai, penempatan, presensi hari ini, perangkat (contoh).
+  const d = db[tenants["kab-malang"].id];
+  const [alun, pasar, rsud] = d.locations;
+  const emp = (full_name, position, phone, has_login = false) => {
+    const e = { id: randomUUID(), full_name, phone, position, joined_on: "2026-11-01", status: "active", has_login };
+    d.employees.push(e);
+    return e;
+  };
+  const budi = emp("Budi Santoso", "jukir", "+6281234500001", true);
+  const siti = emp("Siti Aminah", "jukir", "+6281234500002", true);
+  const agus = emp("Agus Prasetyo", "valet", "+6281234500003");
+  emp("Dewi Lestari", "supervisor", "+6281234500004", true);
+  const day = (n) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10);
+  const pl = (e, l, s, en, from = day(-14), to = null) =>
+    d.placements.push({ id: randomUUID(), employee_id: e.id, location_id: l.id, shift_start: s, shift_end: en, valid_from: from, valid_to: to });
+  pl(budi, alun, "06:00", "14:00");
+  pl(siti, alun, "14:00", "22:00");
+  pl(agus, rsud, "22:00", "06:00");
+  pl(siti, pasar, "06:00", "14:00", day(3));
+  const at = (h, m) => {
+    const x = new Date();
+    x.setHours(h, m, 0, 0);
+    return x.toISOString();
+  };
+  d.attendance.push({
+    id: randomUUID(), employee_id: budi.id, employee_name: budi.full_name, location_id: alun.id,
+    clock_in_at: at(5, 52), clock_out_at: null, distance_m: 18, within_radius: true, auto_closed: false,
+  });
+  const dev = (label, status, extra = {}) =>
+    d.devices.push({ id: randomUUID(), label, status, enrollment_expires_at: null, enrolled_at: null, last_seen_at: null, ...extra });
+  dev("HP-01 Alun-alun", "active", { enrolled_at: new Date(Date.now() - 10 * 86400_000).toISOString(), last_seen_at: new Date(Date.now() - 5 * 60_000).toISOString() });
+  dev("HP-02 cadangan", "pending", { enrollment_expires_at: new Date(Date.now() + 20 * 3600_000).toISOString() });
+  dev("HP-lama", "revoked", { enrolled_at: new Date(Date.now() - 60 * 86400_000).toISOString() });
 }
 function plan(p) {
   return { id: randomUUID(), version: 1, next_hour_amount: null, max_daily_amount: null, grace_minutes: 0, period_minutes: null, max_uses: null, valid_to: null, ...p };
@@ -348,6 +386,94 @@ async function route(req, res) {
       d.locations.push(l);
       return send(res, 201, l);
     }
+  }
+
+  // --- pegawai, penempatan, presensi (meniru internal/workforce) ---
+  const STAFF_READ = ["tenant_admin", "ops_admin", "supervisor"];
+  const STAFF_WRITE = ["tenant_admin", "ops_admin"];
+  if (p === "/v1/admin/employees" && m === "GET") {
+    requireRole(c, STAFF_READ);
+    return send(res, 200, { items: [...d.employees].sort((a, b) => a.full_name.localeCompare(b.full_name)) });
+  }
+  if (p === "/v1/admin/employees" && m === "POST") {
+    requireRole(c, STAFF_WRITE);
+    const b = await readJSON(req);
+    const full_name = String(b.full_name ?? "").trim();
+    const phone = String(b.phone ?? "").trim();
+    const position = b.position || "jukir";
+    if (!full_name) throw err(422, "invalid_name", "nama lengkap wajib diisi");
+    if (!["jukir", "valet", "supervisor", "manager_ops"].includes(position))
+      throw err(422, "invalid_position", "position harus jukir, valet, supervisor, atau manager_ops");
+    if (phone && !/^\+[1-9][0-9]{7,14}$/.test(phone)) throw err(422, "invalid_phone", "nomor HP harus format E.164, mis. +6281234567890");
+    if (b.initial_password && !phone) throw err(422, "phone_required", "akun login petugas memakai nomor HP; isi phone");
+    if (b.joined_on && !/^\d{4}-\d{2}-\d{2}$/.test(b.joined_on)) throw err(422, "invalid_date", "joined_on harus YYYY-MM-DD");
+    if (b.initial_password && b.initial_password.length < 8) throw err(422, "weak_password", "password minimal 8 karakter");
+    if (b.initial_password && d.employees.some((e) => e.has_login && e.phone === phone))
+      throw err(409, "account_exists", "email atau nomor HP sudah dipakai akun lain");
+    const e = { id: randomUUID(), full_name, phone: phone || null, position, joined_on: b.joined_on ?? null, status: "active", has_login: !!b.initial_password };
+    d.employees.push(e);
+    return send(res, 201, e);
+  }
+  if (p === "/v1/admin/placements" && m === "GET") {
+    requireRole(c, STAFF_READ);
+    const eid = url.searchParams.get("employee_id");
+    const items = d.placements.filter((x) => !eid || x.employee_id === eid).sort((a, b) => b.valid_from.localeCompare(a.valid_from));
+    return send(res, 200, { items });
+  }
+  if (p === "/v1/admin/placements" && m === "POST") {
+    requireRole(c, STAFF_WRITE);
+    const b = await readJSON(req);
+    const hhmm = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+    const date = /^\d{4}-\d{2}-\d{2}$/;
+    if (!uuidRe.test(b.employee_id ?? "")) throw err(422, "invalid_employee", "employee_id tidak valid");
+    if (!uuidRe.test(b.location_id ?? "")) throw err(422, "invalid_location", "location_id tidak valid");
+    if (!hhmm.test(b.shift_start ?? "") || !hhmm.test(b.shift_end ?? "") || b.shift_start === b.shift_end)
+      throw err(422, "invalid_shift", "shift_start dan shift_end format HH:MM dan tidak sama");
+    if (!date.test(b.valid_from ?? "")) throw err(422, "invalid_date", "valid_from harus YYYY-MM-DD");
+    if (b.valid_to != null && (!date.test(b.valid_to) || b.valid_to < b.valid_from))
+      throw err(422, "invalid_date", "valid_to harus YYYY-MM-DD dan tidak sebelum valid_from");
+    if (!d.employees.some((e) => e.id === b.employee_id) || !d.locations.some((l) => l.id === b.location_id))
+      throw err(422, "not_found", "pegawai atau lokasi tidak ditemukan");
+    const pl = { id: randomUUID(), employee_id: b.employee_id, location_id: b.location_id, shift_start: b.shift_start, shift_end: b.shift_end, valid_from: b.valid_from, valid_to: b.valid_to ?? null };
+    d.placements.push(pl);
+    return send(res, 201, pl);
+  }
+  if (p === "/v1/admin/attendance" && m === "GET") {
+    requireRole(c, [...STAFF_READ, "finance"]);
+    const date = url.searchParams.get("date") ?? "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw err(400, "invalid_date", "date harus YYYY-MM-DD");
+    // Zona waktu tenant di mock = zona waktu proses.
+    const start = new Date(`${date}T00:00:00`).getTime();
+    const items = d.attendance
+      .filter((a) => Date.parse(a.clock_in_at) >= start && Date.parse(a.clock_in_at) < start + 86400_000)
+      .sort((a, b) => a.clock_in_at.localeCompare(b.clock_in_at));
+    return send(res, 200, { items });
+  }
+
+  // --- perangkat (meniru internal/iam) ---
+  if (p === "/v1/admin/devices" && m === "GET") {
+    requireRole(c, STAFF_WRITE);
+    return send(res, 200, { items: [...d.devices].reverse() });
+  }
+  if (p === "/v1/admin/devices" && m === "POST") {
+    requireRole(c, STAFF_WRITE);
+    const label = String((await readJSON(req)).label ?? "").trim();
+    if (!label || label.length > 80) throw err(422, "invalid_label", "label perangkat wajib, maksimal 80 karakter");
+    const A = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+    const raw = [...randomBytes(10)].map((v) => A[v % A.length]).join("");
+    const code = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8)}`;
+    const dev = { id: randomUUID(), label, status: "pending", enrollment_expires_at: iso(24 * 3600), enrolled_at: null, last_seen_at: null };
+    d.devices.push(dev);
+    return send(res, 201, { ...dev, enrollment_code: code });
+  }
+  const dm = p.match(/^\/v1\/admin\/devices\/([^/]+)\/revoke$/);
+  if (dm && m === "POST") {
+    requireRole(c, STAFF_WRITE);
+    const dev = d.devices.find((x) => x.id === dm[1] && x.status !== "revoked");
+    if (!dev) throw err(404, "device_not_found", "perangkat tidak ditemukan atau sudah dicabut");
+    dev.status = "revoked";
+    dev.enrollment_expires_at = null;
+    return send(res, 204);
   }
 
   // --- tarif (meniru internal/tariff) ---

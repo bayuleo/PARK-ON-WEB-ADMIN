@@ -13,8 +13,16 @@ export const ROLE_LABEL: Record<string, string> = {
  * Ini hanya untuk menyembunyikan tombol; backend tetap yang menolak (403 `forbidden`).
  */
 export const PERMISSIONS = {
+  // org (lokasi, grup area) dan tariff
   masterRead: ["tenant_admin", "ops_admin", "supervisor", "finance"],
   masterWrite: ["tenant_admin"],
+  // workforce: pegawai dan penempatan
+  staffRead: ["tenant_admin", "ops_admin", "supervisor"],
+  staffWrite: ["tenant_admin", "ops_admin"],
+  // workforce: rekap presensi
+  attendanceRead: ["tenant_admin", "ops_admin", "supervisor", "finance"],
+  // iam: perangkat HP jukir
+  devices: ["tenant_admin", "ops_admin"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
