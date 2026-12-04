@@ -4,7 +4,12 @@
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Retry lebih sabar untuk jaringan kantor yang kadang putus-sambung.
+RUN npm config set fetch-retries 5 \
+ && npm config set fetch-retry-mintimeout 20000 \
+ && npm config set fetch-retry-maxtimeout 120000 \
+ && npm config set fetch-timeout 600000 \
+ && npm ci --no-audit --no-fund
 
 FROM node:22-alpine AS build
 WORKDIR /app

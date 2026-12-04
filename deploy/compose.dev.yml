@@ -8,6 +8,9 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      # Build memakai jaringan laptop langsung. Jaringan bridge Docker di WSL2 (mirrored)
+      # bisa membuat unduhan npm putus/timeout.
+      network: host
       args:
         PARKON_WEB_VERSION: ${PARKON_WEB_VERSION:-dev}
     image: parkon-web-admin:dev
