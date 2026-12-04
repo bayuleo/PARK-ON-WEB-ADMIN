@@ -1,0 +1,779 @@
+openapi: 3.1.0
+info:
+  title: Park-On Backend API
+  version: 0.3.0
+  description: |
+    Kontrak API backend Park-On (in-house). Spec ini sumber kebenaran: client Flutter
+    (app jukir) dan Next.js (web admin) digenerate dari sini, dan handler Go mengikutinya.
+
+    Tiga kelompok:
+    - `/v1/field` untuk HP jukir: token perangkat + penempatan aktif + presensi.
+    - `/v1/auth` login web admin, refresh, logout.
+    - `/v1/admin` untuk web admin: peran tenant.
+    - `/v1/me` untuk aplikasi pengguna: login OTP nomor HP (tahap 2, belum ditulis).
+
+    Setiap perintah dari HP membawa `client_txn_id` (UUIDv7 dibuat di HP). Mengirim ulang
+    perintah dengan `client_txn_id` yang sama selalu mengembalikan balasan yang sama,
+    tanpa memproses dua kali.
+servers:
+  - url: http://192.168.100.37:8080
+    description: Dev server kantor Kepanjen (hanya jaringan kantor)
+tags:
+  - name: health
+  - name: auth
+  - name: admin
+  - name: field
+security:
+  - deviceToken: []
+
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: Proses hidup
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  version: { type: string }
+  /readyz:
+    get:
+      tags: [health]
+      summary: Database terjangkau
+      security: []
+      responses:
+        "200": { description: Siap }
+        "503":
+          description: Database tidak terjangkau
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/field/vehicles:
+    post:
+      tags: [field]
+      summary: Daftarkan kendaraan (input dan validasi plat oleh petugas)
+      description: |
+        Wajib online, karena server harus memastikan plat belum terdaftar.
+        Jika plat sudah terdaftar, balasan 409 `plate_taken` dan app jukir mengarahkan ke admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterVehicleRequest" }
+      responses:
+        "201":
+          description: Kendaraan terdaftar
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Vehicle" }
+        "200":
+          description: Perintah yang sama sudah diproses sebelumnya (balasan diulang)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Vehicle" }
+        "409":
+          description: "Plat sudah terdaftar (`plate_taken`)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: "Format plat tidak valid (`invalid_plate`)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/field/taps:
+    post:
+      tags: [field]
+      summary: Tap In / Tap Out kartu RFID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TapRequest" }
+      responses:
+        "200":
+          description: |
+            Diproses. Hasil ada di `outcome`: diterima, saldo kurang, atau kartu diblokir.
+            Penolakan bisnis tetap 200 supaya app jukir tidak mengulang perintah.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TapResult" }
+
+  /v1/field/sync:
+    post:
+      tags: [field]
+      summary: Kirim antrian perintah offline per batch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [commands]
+              properties:
+                commands:
+                  type: array
+                  maxItems: 200
+                  items: { $ref: "#/components/schemas/SyncCommand" }
+      responses:
+        "200":
+          description: Satu hasil per perintah, urutan sama dengan kiriman
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        client_txn_id: { type: string, format: uuid }
+                        status: { type: string, enum: [applied, rejected, exception] }
+                        result: { type: object }
+
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Login web admin (email atau nomor HP)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, password]
+              properties:
+                identifier: { type: string, example: admin@contoh.id }
+                password: { type: string }
+                tenant_slug: { type: string, description: Wajib jika akun memegang beberapa tenant }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { description: "Tidak punya akses admin (`no_admin_access`) atau tenant ditangguhkan", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "Akun memegang beberapa tenant (`tenant_required`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "423": { description: "Terkunci 15 menit setelah 5 kali salah (`account_locked`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /v1/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Tukar refresh token (rotasi; token lama langsung tidak berlaku)
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/RefreshToken" }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Cabut refresh token
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/RefreshToken" }
+      responses:
+        "204": { description: Dicabut }
+
+  /v1/auth/me:
+    get:
+      tags: [auth]
+      summary: Isi token akses saat ini
+      security: [{ bearer: [] }]
+      responses:
+        "200": { description: Klaim token, content: { application/json: { schema: { $ref: "#/components/schemas/Claims" } } } }
+
+  /v1/field/devices/enroll:
+    post:
+      tags: [field]
+      summary: Aktivasi HP jukir dengan kode enrollment dari admin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enrollment_code, public_key]
+              properties:
+                enrollment_code: { type: string, example: K7Q2-M9XT-4H }
+                public_key: { type: string, description: Kunci publik Ed25519 32 byte, base64 standar }
+      responses:
+        "200":
+          description: Perangkat aktif
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device_id: { type: string, format: uuid }
+                  tenant_id: { type: string, format: uuid }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /v1/field/login:
+    post:
+      tags: [field]
+      summary: Login jukir di perangkat terdaftar
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id, phone, password]
+              properties:
+                device_id: { type: string, format: uuid }
+                phone: { type: string, example: "+6281234567890" }
+                password: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /v1/field/me:
+    get:
+      tags: [field]
+      summary: Profil jukir, penempatan hari ini, presensi yang masih terbuka
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  employee: { $ref: "#/components/schemas/Employee" }
+                  date: { type: string, format: date, description: Hari ini di zona waktu tenant }
+                  placements:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Placement"
+                        - type: object
+                          properties:
+                            location: { $ref: "#/components/schemas/Location" }
+                  open_attendance:
+                    type: [object, "null"]
+                    properties:
+                      id: { type: string, format: uuid }
+                      location_id: { type: string, format: uuid }
+                      clock_in_at: { type: string, format: date-time }
+
+  /v1/field/attendance:
+    post:
+      tags: [field]
+      summary: Clock-in / clock-out dengan validasi radius GPS (idempoten per client_txn_id)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_txn_id, action, lat, lng, occurred_at]
+              properties:
+                client_txn_id: { type: string, format: uuid, description: "Juga menjadi ID presensi saat clock_in" }
+                action: { type: string, enum: [clock_in, clock_out] }
+                location_id: { type: string, format: uuid, description: Wajib untuk clock_in }
+                lat: { type: number }
+                lng: { type: number }
+                occurred_at: { type: string, format: date-time, description: "Maks 5 menit di masa depan, maks 7 hari lalu" }
+      responses:
+        "200":
+          description: |
+            Diproses. Penolakan bisnis tetap 200 dengan `outcome`. Clock-out di luar radius
+            diterima tetapi dicatat. `replayed: true` jika perintah yang sama dikirim ulang.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome:
+                    type: string
+                    enum: [accepted, outside_radius, no_placement, already_clocked_in, not_clocked_in, location_inactive, location_no_coordinates]
+                  attendance_id: { type: string, format: uuid }
+                  distance_m: { type: integer }
+                  radius_m: { type: integer }
+                  within_radius: { type: boolean }
+                  replayed: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/devices:
+    get:
+      tags: [admin]
+      summary: Daftar perangkat jukir (tenant_admin, ops_admin)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
+    post:
+      tags: [admin]
+      summary: Daftarkan HP baru; kode enrollment hanya tampil sekali, berlaku 24 jam
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [label], properties: { label: { type: string, maxLength: 80 } } }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+
+  /v1/admin/devices/{id}/revoke:
+    post:
+      tags: [admin]
+      summary: Cabut perangkat beserta semua refresh token-nya
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Dicabut }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/area-groups:
+    get:
+      tags: [admin]
+      summary: Daftar grup area
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/AreaGroup" } } } } } } }
+    post:
+      tags: [admin]
+      summary: Buat grup area (tenant_admin)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AreaGroup" } } } }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/AreaGroup" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/locations:
+    get:
+      tags: [admin]
+      summary: Daftar lokasi / titik parkir
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Location" } } } } } } }
+    post:
+      tags: [admin]
+      summary: Buat lokasi (tenant_admin)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Location" } } } }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/Location" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/locations/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [admin]
+      summary: Detail lokasi
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Location" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [admin]
+      summary: Ganti isi lokasi (tenant_admin)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Location" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Location" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/employees:
+    get:
+      tags: [admin]
+      summary: Daftar pegawai
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Employee" } } } } } } }
+    post:
+      tags: [admin]
+      summary: Tambah pegawai, opsional sekaligus akun login (tenant_admin, ops_admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [full_name]
+              properties:
+                full_name: { type: string }
+                phone: { type: string, example: "+6281234567890" }
+                position: { type: string, enum: [jukir, valet, supervisor, manager_ops], default: jukir }
+                joined_on: { type: string, format: date }
+                initial_password: { type: string, minLength: 8, description: "Jika diisi, dibuat akun login dengan nomor HP" }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/Employee" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/placements:
+    get:
+      tags: [admin]
+      summary: Daftar penempatan
+      parameters:
+        - { name: employee_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Placement" } } } } } } }
+    post:
+      tags: [admin]
+      summary: Tempatkan petugas di lokasi + shift (tenant_admin, ops_admin)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Placement" } } } }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/Placement" } } } }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/attendance:
+    get:
+      tags: [admin]
+      summary: Rekap presensi satu tanggal (zona waktu tenant)
+      parameters:
+        - { name: date, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        "200": { description: OK }
+
+  /v1/admin/tariffs:
+    get:
+      tags: [admin]
+      summary: Versi terbaru setiap kode tarif
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/TariffPlan" } } } } } } }
+    post:
+      tags: [admin]
+      summary: Tarif baru, versi 1 (tenant_admin)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TariffPlanInput" } } } }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/TariffPlan" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/tariffs/{code}/versions:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [admin]
+      summary: Riwayat versi satu tarif, terbaru dulu
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/TariffPlan" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [admin]
+      summary: Versi baru (tenant_admin). Versi sebelumnya berhenti tepat saat versi baru berlaku; jenis kendaraan tidak boleh berubah
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TariffPlanInput" } } } }
+      responses:
+        "201": { description: Dibuat, content: { application/json: { schema: { $ref: "#/components/schemas/TariffPlan" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/tariffs/quote:
+    post:
+      tags: [admin]
+      summary: Simulasi biaya satu sesi (tarif yang berlaku saat masuk)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [location_id, vehicle_type, entered_at, exited_at]
+              properties:
+                location_id: { type: string, format: uuid }
+                vehicle_type: { type: string, enum: [motor, mobil, truk_bus] }
+                entered_at: { type: string, format: date-time }
+                exited_at: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Tarif yang dipakai dan rincian biaya
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan: { $ref: "#/components/schemas/TariffPlan" }
+                  quote:
+                    type: object
+                    properties:
+                      amount: { type: integer, format: int64, description: Rupiah }
+                      scheme: { type: string }
+                      duration_minutes: { type: integer }
+                      grace_applied: { type: boolean }
+                      billable_hours: { type: integer }
+                      full_days: { type: integer }
+                      capped: { type: boolean }
+        "422": { description: "Belum ada tarif untuk lokasi + jenis kendaraan (`tariff_not_configured`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /v1/admin/locations/{id}/tariffs:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [admin]
+      summary: Riwayat penugasan tarif di lokasi
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/TariffAssignment" } } } } } } }
+    post:
+      tags: [admin]
+      summary: Tetapkan tarif untuk satu jenis kendaraan di lokasi mulai waktu tertentu (tenant_admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vehicle_type, plan_code]
+              properties:
+                vehicle_type: { type: string, enum: [motor, mobil, truk_bus] }
+                plan_code: { type: string }
+                valid_from: { type: string, format: date-time, description: Kosong = sekarang; tidak boleh di masa lalu }
+      responses:
+        "201": { description: Ditetapkan, content: { application/json: { schema: { $ref: "#/components/schemas/TariffAssignment" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /v1/field/tariffs:
+    get:
+      tags: [field]
+      summary: Tarif yang berlaku sekarang di satu lokasi, semua jenis kendaraan (diunduh app jukir untuk offline)
+      parameters:
+        - { name: location_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/TariffPlan" } } } } } } }
+
+components:
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+
+  requestBodies:
+    RefreshToken:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, required: [refresh_token], properties: { refresh_token: { type: string } } }
+
+  responses:
+    Error:
+      description: Error dengan kode stabil
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Tokens:
+      description: Pasangan token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/TokenPair" }
+
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token akses web admin (JWT EdDSA, 15 menit).
+    deviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token perangkat jukir terdaftar (iam.device), berumur 15 menit.
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, example: plate_taken }
+        message: { type: string }
+        request_id: { type: string }
+
+    VehicleType:
+      type: string
+      enum: [motor, mobil, truk_bus]
+
+    RegisterVehicleRequest:
+      type: object
+      required: [client_txn_id, vehicle_id, location_id, plate, vehicle_type, photo_key, occurred_at]
+      properties:
+        client_txn_id: { type: string, format: uuid }
+        vehicle_id:
+          type: string
+          format: uuid
+          description: UUIDv7 dibuat di HP, menjadi ID kendaraan
+        location_id: { type: string, format: uuid }
+        plate:
+          type: string
+          example: N 1234 AB
+          description: Seperti diketik petugas; server menormalkan menjadi N1234AB
+        vehicle_type: { $ref: "#/components/schemas/VehicleType" }
+        photo_key:
+          type: string
+          description: Kunci objek foto kendaraan + plat yang sudah diunggah
+        owner_phone:
+          type: string
+          description: Opsional, format E.164
+          example: "+6281234567890"
+        occurred_at: { type: string, format: date-time }
+
+    Vehicle:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        plate_no: { type: string, example: N1234AB }
+        vehicle_type: { $ref: "#/components/schemas/VehicleType" }
+        status: { type: string, enum: [active, disputed, inactive] }
+
+    TapRequest:
+      type: object
+      required: [client_txn_id, direction, card_uid, location_id, occurred_at]
+      properties:
+        client_txn_id: { type: string, format: uuid }
+        direction: { type: string, enum: [in, out] }
+        card_uid:
+          type: string
+          pattern: "^[0-9A-F]{8,20}$"
+        location_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        offline_decision:
+          type: string
+          enum: [accepted, rejected]
+          description: Diisi jika HP memutuskan sendiri saat offline (dikirim lewat /sync)
+
+    TapResult:
+      type: object
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [accepted, insufficient_balance, card_blocked, card_unknown, no_active_session]
+        session_id: { type: string, format: uuid }
+        plate_no: { type: string }
+        charged_amount:
+          type: integer
+          format: int64
+          description: Rupiah. 0 jika gratis karena periode lintas area masih berlaku
+        balance_after: { type: integer, format: int64 }
+        entitlement_until: { type: string, format: date-time }
+
+    SyncCommand:
+      type: object
+      required: [client_txn_id, command, occurred_at, payload]
+      properties:
+        client_txn_id: { type: string, format: uuid }
+        command:
+          type: string
+          enum: [tap_in, tap_out, topup_cash, cash_sale, clock_in, clock_out, issue_ticket, scan_ticket]
+        occurred_at: { type: string, format: date-time }
+        payload: { type: object }
+
+    TokenPair:
+      type: object
+      properties:
+        access_token: { type: string }
+        access_expires_at: { type: string, format: date-time }
+        refresh_token: { type: string }
+        refresh_expires_at: { type: string, format: date-time }
+        tenant_id: { type: string, format: uuid }
+        roles: { type: array, items: { type: string, enum: [tenant_admin, ops_admin, supervisor, finance, jukir] } }
+        device_id: { type: string, format: uuid }
+        employee_id: { type: string, format: uuid }
+
+    Claims:
+      type: object
+      properties:
+        sub: { type: string, format: uuid }
+        tid: { type: string, format: uuid }
+        roles: { type: array, items: { type: string } }
+        did: { type: string, format: uuid }
+        eid: { type: string, format: uuid }
+        iat: { type: integer }
+        exp: { type: integer }
+
+    Device:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        label: { type: string }
+        status: { type: string, enum: [pending, active, revoked] }
+        enrollment_code: { type: string, description: Hanya saat dibuat }
+        enrollment_expires_at: { type: string, format: date-time }
+        enrolled_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+
+    DeviceList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Device" } }
+
+    AreaGroup:
+      type: object
+      required: [code, name]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        code: { type: string, example: KEPANJEN }
+        name: { type: string }
+
+    Location:
+      type: object
+      required: [code, name, kind]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        area_group_id: { type: [string, "null"], format: uuid }
+        code: { type: string, example: LOC-ALUNALUN }
+        name: { type: string }
+        kind: { type: string, enum: [tju, kantong, gedung] }
+        capacity_2w: { type: integer, minimum: 0 }
+        capacity_4w: { type: integer, minimum: 0 }
+        status: { type: string, enum: [active, inactive, maintenance], default: active }
+        lat: { type: [number, "null"] }
+        lng: { type: [number, "null"] }
+        geofence_m: { type: integer, minimum: 10, maximum: 5000, default: 100 }
+
+    Employee:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        phone: { type: [string, "null"] }
+        position: { type: string, enum: [jukir, valet, supervisor, manager_ops] }
+        joined_on: { type: [string, "null"], format: date }
+        status: { type: string, enum: [active, leave, inactive] }
+        has_login: { type: boolean }
+
+    Placement:
+      type: object
+      required: [employee_id, location_id, shift_start, shift_end, valid_from]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        employee_id: { type: string, format: uuid }
+        location_id: { type: string, format: uuid }
+        shift_start: { type: string, example: "06:00" }
+        shift_end: { type: string, example: "14:00" }
+        valid_from: { type: string, format: date }
+        valid_to: { type: [string, "null"], format: date }
+
+    TariffPlanInput:
+      type: object
+      required: [name, vehicle_type, scheme, base_amount]
+      properties:
+        code: { type: string, example: MOTOR-TJU, description: Wajib saat membuat tarif baru; diabaikan saat membuat versi }
+        name: { type: string }
+        vehicle_type: { type: string, enum: [motor, mobil, truk_bus] }
+        scheme: { type: string, enum: [flat, progressive, period, ticket_qr, lost_ticket] }
+        charge_moment:
+          type: string
+          enum: [tap_in, tap_out, issue]
+          description: "Default per skema: flat/period tap_in, progressive/lost_ticket tap_out, ticket_qr issue"
+        base_amount: { type: integer, format: int64, minimum: 0, description: "Rupiah. Progresif: jam pertama" }
+        next_hour_amount: { type: [integer, "null"], format: int64, description: Hanya progresif, per jam berikutnya }
+        max_daily_amount: { type: [integer, "null"], format: int64, description: Hanya progresif, batas per 24 jam }
+        grace_minutes: { type: integer, minimum: 0, maximum: 120, description: Toleransi putar balik }
+        period_minutes: { type: [integer, "null"], minimum: 1, maximum: 10080, description: Wajib untuk period dan ticket_qr }
+        max_uses: { type: [integer, "null"], minimum: 1, description: Hanya ticket_qr }
+        valid_from: { type: string, format: date-time, description: Kosong = sekarang; tidak boleh di masa lalu }
+
+    TariffPlan:
+      allOf:
+        - $ref: "#/components/schemas/TariffPlanInput"
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer }
+            valid_to: { type: [string, "null"], format: date-time }
+
+    TariffAssignment:
+      type: object
+      properties:
+        location_id: { type: string, format: uuid }
+        vehicle_type: { type: string }
+        plan_code: { type: string }
+        valid_from: { type: string, format: date-time }
