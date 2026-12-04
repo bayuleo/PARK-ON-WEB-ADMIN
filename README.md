@@ -59,11 +59,29 @@ npm run api:sync -- --github     # dari GitHub (branch main)
 
 Commit `api/openapi.yaml` dan `src/api/schema.d.ts` bersama.
 
-## Deploy ke dev server
+## Deploy ke dev server kantor
+
+Web admin berjalan permanen di dev server (laptop IDS_SI, WSL Ubuntu) dalam mode produksi, di samping API backend. Tim cukup membuka **http://192.168.100.37:8090**, tanpa menjalankan `npm run dev` sendiri.
+
+Sekali di awal (terminal Ubuntu WSL):
 
 ```
-docker build -t parkon-web-admin .
-docker run -d --name parkon-web-admin --network host -e PARKON_API_URL=http://127.0.0.1:8080 parkon-web-admin
+cd ~
+git clone https://github.com/bayuleo/PARK-ON-WEB-ADMIN.git park-on-web-admin
+cd park-on-web-admin
+./scripts/dev-server-up.sh
 ```
 
-Web admin terbuka di port 3000. Cookie sesi otomatis `Secure` hanya jika diakses lewat HTTPS.
+Memperbarui setelah ada merge ke `main`:
+
+```
+cd ~/park-on-web-admin && git pull && ./scripts/dev-server-up.sh
+```
+
+Script membangun image Docker (Next.js standalone), menjalankan container `parkon-web-admin` dengan `restart: unless-stopped` (ikut hidup lagi saat WSL menyala), lalu menunggu `/api/health`. Container memakai network host, jadi API dipanggil di `http://127.0.0.1:8080`. Port 8090 ada di rentang 8000-8099 yang sudah dibuka firewall untuk jaringan kantor; ganti dengan `PARKON_WEB_PORT=8091 ./scripts/dev-server-up.sh` bila perlu.
+
+- Cek: `curl http://192.168.100.37:8090/api/health` → `{"status":"ok","version":"<commit>","backend":"ok"}`
+- Log: `docker compose -f deploy/compose.dev.yml -p parkon-web logs -f`
+- Berhenti: `docker compose -f deploy/compose.dev.yml -p parkon-web down`
+
+Memori dibatasi 512 MB (laptop 8 GB, WSL 5 GB). Cookie sesi otomatis `Secure` hanya jika diakses lewat HTTPS.

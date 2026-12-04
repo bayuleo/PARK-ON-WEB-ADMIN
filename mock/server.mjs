@@ -302,7 +302,7 @@ async function route(req, res) {
   const p = url.pathname;
   const m = req.method;
 
-  if (m === "GET" && p === "/healthz") return send(res, 200, { status: "ok", version: "mock" });
+  if (m === "GET" && (p === "/healthz" || p === "/readyz")) return send(res, 200, { status: "ok", version: "mock" });
 
   if (m === "POST" && p === "/v1/auth/login") {
     const b = await readJSON(req);

@@ -74,6 +74,7 @@ npm run lint
 npm test            # vitest
 npm run build
 npm run api:sync    # salin spec dari backend + generate tipe
+./scripts/dev-server-up.sh   # di dev server kantor (WSL): build + jalankan mode produksi di :8090
 ```
 
 ## Keamanan
