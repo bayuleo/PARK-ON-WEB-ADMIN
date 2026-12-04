@@ -2,6 +2,7 @@
 
 import { App, Form, Input, Modal } from "antd";
 import { ApiError } from "@/api/client";
+import { optionalMark } from "@/components/formMark";
 import { CODE_PATTERN } from "@/lib/location";
 import { useCreateAreaGroup, type AreaGroup } from "@/lib/queries";
 
@@ -48,7 +49,7 @@ export function AreaGroupModal({
       confirmLoading={create.isPending}
       destroyOnHidden
     >
-      <Form form={form} layout="vertical" requiredMark="optional" preserve={false}>
+      <Form form={form} layout="vertical" requiredMark={optionalMark} preserve={false}>
         <Form.Item
           name="code"
           label="Kode"

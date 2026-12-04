@@ -47,7 +47,7 @@ const MENU: MenuProps["items"] = [
     children: [
       { key: "/lokasi", icon: <EnvironmentOutlined />, label: <Link href="/lokasi">Lokasi</Link> },
       { key: "/grup-area", icon: <ApartmentOutlined />, label: <Link href="/grup-area">Grup area</Link> },
-      { key: "tarif", icon: <DollarOutlined />, label: soon("Tarif"), disabled: true },
+      { key: "/tarif", icon: <DollarOutlined />, label: <Link href="/tarif">Tarif</Link> },
     ],
   },
   {

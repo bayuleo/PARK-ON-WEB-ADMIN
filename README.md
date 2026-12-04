@@ -12,8 +12,10 @@ Aturan untuk engineer dan AI agent: [AGENTS.md](AGENTS.md).
 | Beranda (ringkasan master lokasi) | `/v1/admin/locations`, `/area-groups` |
 | Lokasi: daftar + filter, tambah, ubah, peta titik + radius presensi | `/v1/admin/locations` |
 | Grup area: daftar, tambah | `/v1/admin/area-groups` |
+| Tarif: daftar, buat, riwayat versi, versi baru (terjadwal), contoh biaya | `/v1/admin/tariffs`, `/tariffs/{code}/versions` |
+| Tarif lokasi (tab di detail lokasi): tarif berlaku per kendaraan, tetapkan/jadwalkan, riwayat, simulasi biaya | `/v1/admin/locations/{id}/tariffs`, `/tariffs/quote` |
 
-Berikutnya (endpoint sudah ada di backend): tarif, pegawai, penempatan, presensi, perangkat jukir.
+Berikutnya (endpoint sudah ada di backend): pegawai, penempatan, presensi, perangkat jukir.
 
 ## Menjalankan
 

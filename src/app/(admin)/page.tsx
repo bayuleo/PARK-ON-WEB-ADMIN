@@ -83,7 +83,7 @@ export default function HomePage() {
         <Col xs={24} lg={12}>
           <Card title="Menyusul">
             <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              Pegawai, penempatan, presensi, perangkat jukir, dan tarif sudah ada di backend dan akan
+              Pegawai, penempatan, presensi, dan perangkat jukir sudah ada di backend dan akan
               ditambahkan berikutnya. Pendapatan, parkir aktif, kartu, dan setoran menunggu endpoint backend.
             </Typography.Paragraph>
           </Card>
