@@ -31,7 +31,8 @@ Bahasa dokumentasi, komentar kode, dan teks UI: Indonesia. Nama identifier kode:
 
 ## Peran
 
-- `src/lib/roles.ts` (`PERMISSIONS`) mencerminkan aturan peran di handler backend. Dipakai hanya untuk menyembunyikan tombol; backend tetap penentu (403 `forbidden`). Saat backend mengubah peran sebuah endpoint, ubah juga di sini.
+- `src/lib/roles.ts` (`PERMISSIONS`) mencerminkan aturan peran di handler backend (`internal/<modul>/http.go`). Dipakai untuk menyaring menu, menampilkan `NoAccess`, dan menyembunyikan tombol; backend tetap penentu (403 `forbidden`). Saat backend mengubah peran sebuah endpoint, ubah juga di sini.
+- Catatan: Keuangan (`finance`) boleh membaca presensi tetapi tidak boleh membaca pegawai/penempatan. Halaman yang memakai keduanya harus tetap jalan tanpa data pegawai.
 
 ## Aturan UI dari backend
 
@@ -42,6 +43,9 @@ Bahasa dokumentasi, komentar kode, dan teks UI: Indonesia. Nama identifier kode:
 - Tarif: perubahan = versi baru, tidak boleh mundur ke masa lalu, versi lama read-only. Field yang tidak dipakai skema harus dikirim kosong (lihat `fromForm` di `TariffForm.tsx`).
 - Biaya resmi hanya dari backend (`POST /v1/admin/tariffs/quote`). `src/lib/tariff-preview.ts` adalah salinan `tariff.Calculate` khusus untuk contoh biaya di form; test-nya menyalin kasus `calc_test.go`. Jika calc.go berubah, ubah keduanya.
 - Kode enrollment perangkat hanya muncul sekali (24 jam): tampilkan jelas dan bisa disalin/dicetak.
+- Nomor HP dikirim dalam E.164 (`+62...`); pengguna boleh mengetik `08...` (`src/lib/phone.ts`).
+- Web admin di dev server diakses lewat HTTP, jadi `navigator.clipboard` tidak ada; pakai `copyText` (`src/lib/clipboard.ts`).
+- Modal form: `form.validateFields()` melempar error saat tidak valid; tangkap (`.catch(() => null)`) supaya tidak jadi unhandled rejection.
 
 ## Struktur
 

@@ -189,7 +189,8 @@ function AssignModal({
     .map((p) => ({ value: p.code!, label: `${p.code} — ${p.name}`, plan: p }));
 
   async function submit() {
-    const v = await form.validateFields();
+    const v = await form.validateFields().catch(() => null);
+    if (!v) return; // error validasi sudah tampil di form
     try {
       await assign.mutateAsync({
         vehicle_type: v.vehicle_type,

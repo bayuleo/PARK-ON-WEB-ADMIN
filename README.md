@@ -15,7 +15,14 @@ Aturan untuk engineer dan AI agent: [AGENTS.md](AGENTS.md).
 | Tarif: daftar, buat, riwayat versi, versi baru (terjadwal), contoh biaya | `/v1/admin/tariffs`, `/tariffs/{code}/versions` |
 | Tarif lokasi (tab di detail lokasi): tarif berlaku per kendaraan, tetapkan/jadwalkan, riwayat, simulasi biaya | `/v1/admin/locations/{id}/tariffs`, `/tariffs/quote` |
 
-Berikutnya (endpoint sudah ada di backend): pegawai, penempatan, presensi, perangkat jukir.
+| Pegawai: daftar, tambah (opsional langsung buat akun login), detail + penempatannya | `/v1/admin/employees` |
+| Penempatan: berlaku pada tanggal / akan datang / semua, lokasi tanpa petugas, tambah | `/v1/admin/placements` |
+| Presensi: rekap per tanggal, yang belum presensi, unduh CSV | `/v1/admin/attendance` |
+| Perangkat HP jukir: daftar, daftarkan (kode aktivasi sekali tampil, salin/cetak), cabut | `/v1/admin/devices` |
+
+Menu hanya menampilkan halaman yang boleh dibuka peran pengguna (lihat `src/lib/roles.ts`).
+
+Semua endpoint admin yang ada di backend v0.3.x sudah punya layar. Berikutnya menunggu modul parkir (S2): kendaraan, kartu, saldo, sesi parkir, pendapatan, setoran.
 
 ## Menjalankan
 
@@ -27,7 +34,9 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Buka http://localhost:3000.
+Buka http://localhost:3000. `npm run dev` memakai Turbopack. Kunjungan pertama ke tiap halaman tetap butuh kompilasi; untuk sekadar mencoba, `npm run build && npm run start` jauh lebih cepat.
+
+Windows: jika PowerShell menolak `npm` (execution policy), jalankan sekali `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, atau pakai `npm.cmd`.
 
 - **Di kantor:** `PARKON_API_URL=http://192.168.100.37:8080` (dev server). Login dengan admin tenant KMLG.
 - **Di luar kantor:** jalankan mock lalu arahkan ke sana:

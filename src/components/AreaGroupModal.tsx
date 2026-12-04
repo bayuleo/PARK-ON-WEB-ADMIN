@@ -23,7 +23,8 @@ export function AreaGroupModal({
   const create = useCreateAreaGroup();
 
   async function submit() {
-    const values = await form.validateFields();
+    const values = await form.validateFields().catch(() => null);
+    if (!values) return; // error validasi sudah tampil di form
     try {
       const g = await create.mutateAsync({ code: values.code.trim().toUpperCase(), name: values.name.trim() });
       message.success(`Grup area ${g.code} dibuat`);

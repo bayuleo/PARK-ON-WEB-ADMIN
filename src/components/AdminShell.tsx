@@ -15,53 +15,53 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import { useQueryClient } from "@tanstack/react-query";
-import { Avatar, Button, Dropdown, Grid, Layout, Menu, Result, Spin, Tag, Typography } from "antd";
+import { Avatar, Button, Dropdown, Grid, Layout, Menu, Result, Spin, Typography } from "antd";
 import type { MenuProps } from "antd";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Brand } from "@/components/Brand";
 import { useMe } from "@/lib/queries";
-import { ROLE_LABEL } from "@/lib/roles";
+import { can, ROLE_LABEL, type Permission } from "@/lib/roles";
 
 const { Sider, Header, Content } = Layout;
 
-const soon = (label: string) => (
-  <span>
-    {label}{" "}
-    <Tag
-      bordered={false}
-      style={{ marginInlineStart: 4, fontSize: 11, background: "rgba(255,255,255,.08)", color: "rgba(255,255,255,.45)" }}
-    >
-      segera
-    </Tag>
-  </span>
-);
+type Item = { key: string; icon: ReactNode; label: string; perm?: Permission };
 
-const MENU: MenuProps["items"] = [
-  { key: "/", icon: <DashboardOutlined />, label: <Link href="/">Beranda</Link> },
+const MENU_GROUPS: { key: string; label?: string; items: Item[] }[] = [
+  { key: "home", items: [{ key: "/", icon: <DashboardOutlined />, label: "Beranda" }] },
   {
     key: "master",
-    type: "group",
     label: "Master data",
-    children: [
-      { key: "/lokasi", icon: <EnvironmentOutlined />, label: <Link href="/lokasi">Lokasi</Link> },
-      { key: "/grup-area", icon: <ApartmentOutlined />, label: <Link href="/grup-area">Grup area</Link> },
-      { key: "/tarif", icon: <DollarOutlined />, label: <Link href="/tarif">Tarif</Link> },
+    items: [
+      { key: "/lokasi", icon: <EnvironmentOutlined />, label: "Lokasi", perm: "masterRead" },
+      { key: "/grup-area", icon: <ApartmentOutlined />, label: "Grup area", perm: "masterRead" },
+      { key: "/tarif", icon: <DollarOutlined />, label: "Tarif", perm: "masterRead" },
     ],
   },
   {
     key: "sdm",
-    type: "group",
     label: "Petugas",
-    children: [
-      { key: "pegawai", icon: <TeamOutlined />, label: soon("Pegawai"), disabled: true },
-      { key: "penempatan", icon: <ScheduleOutlined />, label: soon("Penempatan"), disabled: true },
-      { key: "presensi", icon: <CalendarOutlined />, label: soon("Presensi"), disabled: true },
-      { key: "perangkat", icon: <MobileOutlined />, label: soon("Perangkat HP"), disabled: true },
+    items: [
+      { key: "/pegawai", icon: <TeamOutlined />, label: "Pegawai", perm: "staffRead" },
+      { key: "/penempatan", icon: <ScheduleOutlined />, label: "Penempatan", perm: "staffRead" },
+      { key: "/presensi", icon: <CalendarOutlined />, label: "Presensi", perm: "attendanceRead" },
+      { key: "/perangkat", icon: <MobileOutlined />, label: "Perangkat HP", perm: "devices" },
     ],
   },
 ];
+
+/** Menu hanya berisi halaman yang boleh dibuka peran pengguna. */
+type MenuItem = NonNullable<MenuProps["items"]>[number];
+
+function buildMenu(roles: string[]): MenuItem[] {
+  const toItem = (i: Item): MenuItem => ({ key: i.key, icon: i.icon, label: <Link href={i.key}>{i.label}</Link> });
+  return MENU_GROUPS.flatMap((g): MenuItem[] => {
+    const items = g.items.filter((i) => !i.perm || can(roles, i.perm));
+    if (!items.length) return [];
+    return g.label ? [{ key: g.key, type: "group" as const, label: g.label, children: items.map(toItem) }] : items.map(toItem);
+  });
+}
 
 function selectedKey(pathname: string): string {
   if (pathname === "/") return "/";
@@ -76,6 +76,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const screens = Grid.useBreakpoint();
   const [collapsed, setCollapsed] = useState(false);
   const me = useMe();
+  const menu = useMemo(() => buildMenu(me.data?.roles ?? []), [me.data?.roles]);
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -132,7 +133,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           theme="dark"
           mode="inline"
           selectedKeys={[selectedKey(pathname)]}
-          items={MENU}
+          items={menu}
           onClick={() => isMobile && setCollapsed(true)}
         />
       </Sider>
